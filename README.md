@@ -10,6 +10,25 @@ manages multiple temperatures, replicas and starting compositions.
   <img src="docs/Visual_Abstract_git.png" width="85%" alt="Visual abstract">
 </p>
 
+## Gas exchange
+
+<p align="center">
+  <img src="docs/Gas_Exchange.png" width="80%" alt="Gas exchange: one check of the cell, the steps of the controller and the oxygen count over a run">
+</p>
+
+The controller checks every cell after each segment of 80 MD steps. The example
+is a ZrC cell at 873 K.
+
+- **(a)** One check. A detached CO molecule is removed and an O₂ molecule is added
+  at the position furthest from all atoms. The gas volume is measured between
+  the outermost Zr atoms of the two surfaces.
+- **(b)** The steps of the controller. *f<sub>V</sub>* is the gas volume relative
+  to its initial value, and 0.5 is the `O2Tol` setting of this run.
+- **(c)** O₂ additions and CO or CO₂ removals in the same cell over 140 ps, above
+  the number of O₂ molecules in the gas (*N*), its smoothed value (*Ñ*, set by
+  `OSmoothing`) and the threshold (*N*<sub>tol</sub>). The cell starts with 10 O₂
+  molecules, and counts above 2 are not shown.
+
 ## Supported systems
 
 Tested on **cubic Zr-based materials**, including ZrC and ZrN, in **pure O₂**.
