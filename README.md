@@ -7,13 +7,7 @@ tracks the available gas space and conditionally replenishes O₂. One controlle
 manages multiple temperatures, replicas and starting compositions.
 
 <p align="center">
-  <img src="docs/Visual_Abstract_git.png" width="85%" alt="Visual abstract">
-</p>
-
-## Gas exchange
-
-<p align="center">
-  <img src="docs/Gas_Exchange.png" width="80%" alt="Gas exchange: one check of the cell, the steps of the controller and the oxygen count over a run">
+  <img src="docs/Gas_Exchange.png" width="85%" alt="Gas exchange: one check of the cell, the steps of the controller and the oxygen count over a run">
 </p>
 
 The controller checks every cell after each segment of 80 MD steps. The example
