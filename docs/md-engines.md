@@ -33,7 +33,33 @@ so the xyz trajectory and `RateAnalysis.csv` come out in the usual formats.
 An engine is any object with `Run(Structure, NSteps) -> Segment`. A LAMMPS back end has to
 offer that call and nothing else.
 
-## Use
+## Use from OxParams
+
+Add the engine keys to `OxParams` and start `SGUSCHI.py` as usual. The workspace needs
+`OxParams`, `CovalentRadii` and the `POSCAR` of the solid. No INCAR, KPOINTS, POTCAR,
+`job.in` or `jobsub` is read.
+
+```
+Engine               = ase
+EngineCalculator     = ase.calculators.morse:MorsePotential   # package.module:Callable
+EngineCalculatorArgs = {"epsilon": 2.0, "r0": 1.2}            # its keyword arguments, optional
+EngineTimeStep       = 1.0          # fs
+EngineSteps          = 80           # MD steps between two controller calls
+EngineThermostat     = nose-hoover  # or langevin, none
+EngineGuard          = on           # off skips the sanity check described below
+MaxRuntime           = 100          # ps, required: nothing else ends an engine run
+```
+
+`SGUSCHI.py` then prepares the trajectory folders with the usual vacuum and O2 placement,
+draws velocities at the temperature of each folder, and starts `engines/Run.py` per
+trajectory where it would start `volsearch_cont`. No job is submitted to a scheduler: the
+MD runs inside the process that `SGUSCHI.py` started. Running `SGUSCHI.py` again continues
+unfinished trajectories, and raising `MaxRuntime` reopens finished ones, as with VASP.
+`SimulationSummary.py` reads the result as it is. Without the `Engine` key nothing changes.
+
+`JobSpecs` and `Relaxation = bulk` are refused together with an engine.
+
+## Use from Python
 
 ```python
 from ase.calculators.morse import MorsePotential      # any ASE calculator
@@ -63,6 +89,12 @@ suite when ASE is installed and are skipped without it. The loop tests use a toy
 segments with the expected O2 additions, continuity between segments, restart, stop on
 `MaxRuntime`, the guard.
 
+`TestEnginePipeline.py` (10 tests) sends a toy problem through the whole pipeline:
+`SGUSCHI.main` on a workspace with three input files, two trajectories, one engine process
+each, three segments through the controller, `MaxRuntime` stop, a second call that finds
+everything done, continuation after `MaxRuntime` is raised, `--prepare-only`, and refusal
+of bad engine settings before anything is written. It takes about 6 s.
+
 `TestEngineRecordedSegments.py` (3 tests) needs a recorded AIMD run and is skipped unless
 the environment variable `SGUSCHI_AIMD_ZIP` names the archive `ZrC.zip`. Three step folders
 of the run ZrC 1273 K run 2 (456, 493, 500) go through the controller once from the real
@@ -88,9 +120,10 @@ longer than three segments.
 
 ## Not yet there
 
-- `SGUSCHI.py` does not know about engines. A run is set up and started from Python as
-  shown above, not from `OxParams` and `OxidationMaster`.
 - No LAMMPS back end.
+- `JobSpecs` and bulk relaxation together with an engine.
+- A wall-time limit of its own. A killed engine loop continues from the last finished
+  segment when `SGUSCHI.py` is started again.
 - If the process is killed inside the controller call, after the frames were appended to
   the xyz file and before `RateAnalysis.csv` was written, the frames are appended a second
   time on restart. The VASP loop has the same gap.

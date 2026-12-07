@@ -24,3 +24,12 @@ OSmoothing = 0.001     #Smoothing parameter for O2 count analysis
 
 # MaxRuntime = 200   # Optional: stop after this many ps of simulated time.
 #                    # If unset, runs until volsearch_cont detects convergence.
+
+# Optional: MD engine other than VASP (see docs/md-engines.md). Omitting Engine means vasp.
+# Engine = ase
+# EngineCalculator = ase.calculators.morse:MorsePotential   # package.module:Callable
+# EngineCalculatorArgs = {"epsilon": 2.0, "r0": 1.2}
+# EngineTimeStep = 1.0   # fs
+# EngineSteps = 80       # MD steps between two controller calls
+# EngineThermostat = nose-hoover
+# An engine run needs MaxRuntime.

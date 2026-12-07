@@ -49,6 +49,7 @@ REPO_ROOT = SRC_DIR.parent                         # repo root
 VOLSEARCH_CONT = REPO_ROOT / "src" / "dependencies" / "SLUSCHI_mod" / "volsearch_cont"
 SIMULATION_SUMMARY_SCRIPT = REPO_ROOT / "src" / "utils" / "SimulationSummary.py"
 WORKSPACE_SETUP_MODULE = REPO_ROOT / "src" / "preprocessing" / "WorkSpaceSetup.py"
+ENGINE_RUN_SCRIPT = REPO_ROOT / "src" / "engines" / "Run.py"
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +311,57 @@ def RunSetup(WorkDir: Path, Params: dict, NewLabels: List[str], JobNamePrefix: s
 
 
 # ---------------------------------------------------------------------------
+# MD engines other than VASP (optional, see docs/md-engines.md)
+# ---------------------------------------------------------------------------
+
+def EngineOf(Params: dict) -> str:
+    """Return the MD engine named in OxParams: 'vasp' unless Engine says otherwise."""
+    return str(Params.get("Engine", "vasp")).strip().strip("\"'").lower()
+
+
+def CheckEngineSpec(Spec) -> None:
+    """Raise ValueError if a specification asks for an engine run that cannot be made."""
+    if Spec.Id:
+        raise ValueError("JobSpecs are not supported with Engine = {}".format(EngineOf(Spec.Params)))
+    if BulkRelaxation.Enabled(Spec.Params):
+        raise ValueError("Relaxation = bulk runs VASP and is not supported with Engine = {}".format(
+            EngineOf(Spec.Params)))
+    try:
+        from engines import Driver
+    except ImportError as Error:
+        raise ValueError("Engine = {} needs ASE ({})".format(EngineOf(Spec.Params), Error)) from Error
+    Driver.CheckEngineParams(Spec.Params)
+
+
+def RunEngineSetup(WorkDir: Path, Params: dict, NewLabels: List[str]) -> None:
+    """Create simulation folders for NewLabels without VASP inputs."""
+    from engines import Driver
+
+    print("Setting up {} new simulation folder(s) for engine {}...".format(
+        len(NewLabels), EngineOf(Params)))
+    try:
+        LogLines = Driver.SetUpFromOxParams(WorkDir, Params, NewLabels)
+    except Exception as E:
+        print("ERROR during workspace setup: {}".format(E))
+        sys.exit(1)
+    for Line in LogLines:
+        print("  " + Line)
+
+
+def LoopCommand(Vsd: Path) -> Tuple[List[str], str]:
+    """Return the command that runs the segment loop in Vsd, and its name for messages."""
+    from workflow import VaspIO as vio
+
+    try:
+        Engine = EngineOf(vio.ReadKeyValueFile(Vsd.parents[1] / "OxParams"))
+    except (OSError, ValueError):
+        Engine = "vasp"
+    if Engine == "vasp":
+        return [str(VOLSEARCH_CONT)], "volsearch_cont"
+    return [sys.executable, str(ENGINE_RUN_SCRIPT)], "engine loop ({})".format(Engine)
+
+
+# ---------------------------------------------------------------------------
 # Initial VASP job submission
 # ---------------------------------------------------------------------------
 
@@ -442,15 +494,18 @@ def RunOrchestration(WorkDir: Path, Params: dict, PendingDirs: List[Tuple[str, P
     Appends started/exit/killed events to each Dir_VolSearch's sim_log.tsv (via
     StatusLog) and keeps the job.exit marker that ClassifySimulations reads.
     """
-    # Validate binary
-    if not VOLSEARCH_CONT.exists():
-        print("ERROR: volsearch_cont not found at {}".format(VOLSEARCH_CONT))
-        print("Run 'make' in src/dependencies/SLUSCHI_mod/ first.")
-        return 1
-    if not os.access(str(VOLSEARCH_CONT), os.X_OK):
-        print("ERROR: volsearch_cont is not executable.")
-        print("Run: chmod +x {}".format(VOLSEARCH_CONT))
-        return 1
+    Commands = {Label: LoopCommand(Vsd) for Label, Vsd in PendingDirs}
+
+    # Validate binary (only when a VASP trajectory is among the pending ones)
+    if any(Name == "volsearch_cont" for _, Name in Commands.values()):
+        if not VOLSEARCH_CONT.exists():
+            print("ERROR: volsearch_cont not found at {}".format(VOLSEARCH_CONT))
+            print("Run 'make' in src/dependencies/SLUSCHI_mod/ first.")
+            return 1
+        if not os.access(str(VOLSEARCH_CONT), os.X_OK):
+            print("ERROR: volsearch_cont is not executable.")
+            print("Run: chmod +x {}".format(VOLSEARCH_CONT))
+            return 1
 
     Procs: Dict[str, Tuple[subprocess.Popen, Path]] = {}
     LaunchFailures = 0
@@ -473,19 +528,20 @@ def RunOrchestration(WorkDir: Path, Params: dict, PendingDirs: List[Tuple[str, P
             (Vsd / Stale).unlink(missing_ok=True)
         StatusLog.Append(Vsd, "SGUSCHI", "started", datetime.now().isoformat(timespec="seconds"))
         LogPath = Vsd.parent / "log.out"
+        Command, LoopName = Commands[Label]
         try:
             with open(str(LogPath), "a", encoding="utf-8") as LogFile:
                 Proc = subprocess.Popen(
-                    [str(VOLSEARCH_CONT)],
+                    Command,
                     cwd=str(Vsd),
                     stdout=LogFile,
                     stderr=subprocess.STDOUT,
                     env=Env,
                 )
             Procs[Label] = (Proc, Vsd)
-            print("  [{}] volsearch_cont started (pid {})".format(Label, Proc.pid))
+            print("  [{}] {} started (pid {})".format(Label, LoopName, Proc.pid))
         except OSError as E:
-            print("  [{}] ERROR launching volsearch_cont: {}".format(Label, E))
+            print("  [{}] ERROR launching {}: {}".format(Label, LoopName, E))
             WriteMarker(Vsd / "job.exit", "-1")
             StatusLog.Append(Vsd, "SGUSCHI", "exit", "-1")
             LaunchFailures += 1
@@ -526,7 +582,7 @@ def RunOrchestration(WorkDir: Path, Params: dict, PendingDirs: List[Tuple[str, P
             WriteMarker(Vsd / "job.exit", str(RC))
             StatusLog.Append(Vsd, "SGUSCHI", "exit", str(RC))
             Status = "OK" if RC == 0 else "FAILED (exit {})".format(RC)
-            print("  [{}] volsearch_cont finished — {}".format(Label, Status))
+            print("  [{}] {} finished — {}".format(Label, Commands[Label][1], Status))
             if RC != 0:
                 AllPassed = False
             del Procs[Label]
@@ -588,6 +644,19 @@ def main() -> int:
         print("ERROR: {}".format(Error))
         return 1
 
+    # An engine other than VASP is validated before anything is prepared.
+    for Spec in Specs:
+        if EngineOf(Spec.Params) != "vasp":
+            try:
+                CheckEngineSpec(Spec)
+            except (ValueError, SyntaxError, TypeError) as Error:
+                print("ERROR: {}".format(Error))
+                return 1
+    EngineLabels = {
+        Spec.RunId(Label) for Spec in Specs if EngineOf(Spec.Params) != "vasp"
+        for Label, _ in GetSimulationDirs(Spec.Root, Spec.Params)
+    }
+
     # Relaxation belongs to the specification, before oxygen or replica setup.
     # Advance preflights every specification before preparing/submitting any.
     try:
@@ -647,12 +716,14 @@ def main() -> int:
             if Spec.Id or BulkRelaxation.Enabled(Spec.Params):
                 RecordScientificInputs(Spec, InputRecords[Spec.Id])
             NewLocal = [L for L, S in LocalStates[Spec.Id].items() if S == "new"]
-            if NewLocal:
+            if NewLocal and EngineOf(Spec.Params) != "vasp":
+                RunEngineSetup(Spec.Root, Spec.Params, NewLocal)
+            elif NewLocal:
                 RunSetup(Spec.Root, Spec.Params, NewLocal, JobNamePrefix=Spec.Id)
         # Complete preparation for every spec before queuing any first job. This
         # also upgrades old --prepare-only folders, while preserving live runs.
         for Label, Vsd in AllDirs:
-            if Label in PendingLabels:
+            if Label in PendingLabels and Label not in EngineLabels:
                 PrepareInitialVasp(Vsd)
         WriteExpectedSimulations(WorkDir, AllDirs, Grouped=bool(Specs[0].Id))
     except (OSError, ValueError) as Error:
@@ -669,6 +740,8 @@ def main() -> int:
 
     FailedLabels: Set[str] = set()
     for Spec in Specs:
+        if EngineOf(Spec.Params) != "vasp":
+            continue    # no VASP job to submit: the engine loop does the MD itself
         Eligible = [L for L, S in LocalStates[Spec.Id].items() if S in ("new", "pending")]
         FailedLabels.update(SubmitInitialVaspJobs(
             Spec.Root, Spec.Params, Eligible, LabelPrefix=Spec.Id,
@@ -692,7 +765,8 @@ def main() -> int:
         print("All simulations are already done. Nothing to run.")
         return 1 if RelaxFailed else 0
 
-    print("Starting volsearch_cont for {} simulation(s)...".format(len(PendingDirs)))
+    print("Starting {} for {} simulation(s)...".format(
+        "the segment loop" if EngineLabels else "volsearch_cont", len(PendingDirs)))
     RC = RunOrchestration(WorkDir, {}, PendingDirs)
     # Treat the overall run as failed if any initial submission also failed.
     return 1 if (RC != 0 or FailedLabels or RelaxFailed) else 0

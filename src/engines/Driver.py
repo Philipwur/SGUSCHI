@@ -31,12 +31,14 @@ appended a second time on restart. The VASP loop has the same gap.
 
 from __future__ import annotations
 
+import ast
 import csv
+import importlib
 import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -46,7 +48,7 @@ from workflow import OxidationStep as Ox
 from workflow import VaspIO as vio
 
 from engines import Adapter
-from engines.Engines import Segment
+from engines.Engines import AseEngine, Segment
 
 # Values of example/OxParams and example/CovalentRadii.
 DefaultOxParams = {"InitO2Count": 10, "GasRatio": 2, "AtomicRadiusTol": 1.50,
@@ -134,6 +136,101 @@ def SetUpWorkspace(RootDir, TrajectoryName: str, StartAtoms: Atoms,
     Position, CellDim, Velocity = Adapter.AtomsToTables(Structure)
     vio.WritePoscar(WorkDir, Position, CellDim, Velocity)
     return WorkDir
+
+
+# ---------------------------------------------------------------------------
+# Engine settings in OxParams (read by SGUSCHI.py and engines/Run.py)
+#
+#   Engine               = ase                        vasp if absent
+#   EngineCalculator     = package.module:Callable    makes the ASE calculator
+#   EngineCalculatorArgs = {"key": value}             its keyword arguments, optional
+#   EngineTimeStep       = 1.0                        fs
+#   EngineSteps          = 80                         MD steps between controller calls
+#   EngineThermostat     = nose-hoover                or langevin, none
+#   EngineGuard          = on                         off skips the sanity check
+#   MaxRuntime           = ...                        ps, required: nothing else ends the run
+# ---------------------------------------------------------------------------
+
+EngineNames = ("ase",)
+
+
+def EngineName(Params: Dict) -> str:
+    return str(Params.get("Engine", "vasp")).strip().strip("\"'").lower()
+
+
+def _CalculatorArgs(Params: Dict) -> Dict:
+    Args = ast.literal_eval(str(Params.get("EngineCalculatorArgs", "{}")))
+    if not isinstance(Args, dict):
+        raise ValueError("EngineCalculatorArgs must be a dictionary, for example {\"epsilon\": 1.0}")
+    return Args
+
+
+def CheckEngineParams(Params: Dict) -> None:
+    """Raise ValueError if OxParams does not describe a runnable engine."""
+    Name = EngineName(Params)
+    if Name not in EngineNames:
+        raise ValueError("Engine must be vasp or one of: {}".format(", ".join(EngineNames)))
+    Spec = str(Params.get("EngineCalculator", ""))
+    if Spec.count(":") != 1 or not all(Part.strip() for Part in Spec.split(":")):
+        raise ValueError("EngineCalculator must be given as package.module:Callable")
+    try:
+        _CalculatorArgs(Params)
+    except (SyntaxError, ValueError) as Error:
+        raise ValueError("EngineCalculatorArgs cannot be read: {}".format(Error)) from Error
+    if str(Params.get("MaxRuntime", "")).strip() == "":
+        raise ValueError("An engine run needs MaxRuntime (ps) in OxParams. Nothing else ends it.")
+    float(Params["MaxRuntime"])
+    float(Params.get("EngineTimeStep", 1.0))
+    if int(Params.get("EngineSteps", 80)) < 1:
+        raise ValueError("EngineSteps must be at least 1")
+    if str(Params.get("EngineThermostat", "nose-hoover")).strip().lower() not in ("nose-hoover", "langevin", "none"):
+        raise ValueError("EngineThermostat must be nose-hoover, langevin or none")
+
+
+def BuildEngine(Params: Dict, TemperatureK: float):
+    """Make the engine that OxParams describes, for a trajectory at TemperatureK."""
+    CheckEngineParams(Params)
+    ModuleName, CallableName = (Part.strip() for Part in str(Params["EngineCalculator"]).split(":"))
+    Calculator = getattr(importlib.import_module(ModuleName), CallableName)(**_CalculatorArgs(Params))
+    return AseEngine(Calculator, TemperatureK=TemperatureK,
+                     TimeStepFs=float(Params.get("EngineTimeStep", 1.0)),
+                     Thermostat=str(Params.get("EngineThermostat", "nose-hoover")).strip().lower())
+
+
+def TemperatureFromLabel(Label: str) -> float:
+    """Trajectory folders are named <temperature>_<replica>, as SGUSCHI.py makes them."""
+    return float(str(Label).split("_")[0])
+
+
+def SetUpFromOxParams(RootDir, Params: Dict, Labels: List[str]) -> List[str]:
+    """Create the trajectory folders Labels from RootDir/POSCAR. Returns log lines.
+
+    The engine counterpart of preprocessing/WorkSpaceSetup.SetupWorkspace. It uses the
+    same PreparePOSCAR (vacuum along x by GasRatio, InitO2Count O2 molecules) and needs
+    only OxParams, CovalentRadii and the POSCAR of the solid. Velocities are drawn from
+    a Maxwell-Boltzmann distribution at the temperature of the folder.
+    """
+    from preprocessing import OxidationPreprocessing as opp
+
+    RootDir = Path(RootDir)
+    Missing = [Name for Name in ("POSCAR", "CovalentRadii") if not (RootDir / Name).is_file()]
+    if Missing:
+        raise FileNotFoundError("Missing required files: {}".format(", ".join(Missing)))
+    Position, CellDim = vio.ReadPoscar(RootDir)
+    Position = vio.FixElementFormatting(Position)
+    LogLines = []
+    for Label in Labels:
+        if (RootDir / Label / "Dir_VolSearch").exists():
+            LogLines.append("[{}] already exists - skipped".format(Label))
+            continue
+        NewPosition, NewCellDim = opp.PreparePOSCAR(
+            Position.copy(), CellDim.copy(), GasRatio=float(Params["GasRatio"]),
+            InitO2=int(Params["InitO2Count"]))
+        SetUpWorkspace(RootDir, Label, Adapter.TablesToAtoms(NewPosition, NewCellDim),
+                       TemperatureK=TemperatureFromLabel(Label))
+        LogLines.append("[{}] set up successfully".format(Label))
+    (RootDir / "xyz_files").mkdir(exist_ok=True)
+    return LogLines
 
 
 def NextStep(WorkDir: Path) -> int:
