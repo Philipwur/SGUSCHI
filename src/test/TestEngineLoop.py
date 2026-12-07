@@ -157,6 +157,19 @@ def TestLangevinSegment(tmp_path, FixedRandom):
     assert np.isfinite(Seg.Temperature).all() and Seg.TargetTemperature == 300.0
 
 
+def TestNoseHooverChainSegments(tmp_path, FixedRandom):
+    """The default thermostat. The class is missing in ASE older than 3.24."""
+    pytest.importorskip("ase.md.nose_hoover_chain")
+    WorkDir = MakeWorkspace(tmp_path)
+    Engine = MakeEngine(Thermostat="nose-hoover")
+    assert Driver.RunTrajectory(WorkDir, Engine, StepsPerSegment=Steps, MaxSegments=3) == "segments"
+    assert len(pd.read_csv(WorkDir / "RateAnalysis.csv")) == 4
+    for Step in ("1", "2", "3"):
+        Seg = Segment.Load(WorkDir / Step)
+        assert np.isfinite(Seg.Temperature).all() and Seg.TargetTemperature == 300.0
+        assert 100.0 < Seg.Temperature.mean() < 900.0
+
+
 def TestGuardLetsAGoodRunPass(tmp_path, FixedRandom):
     WorkDir = MakeWorkspace(tmp_path)
     Reason = Driver.RunTrajectory(WorkDir, MakeEngine(), StepsPerSegment=Steps, MaxSegments=2,

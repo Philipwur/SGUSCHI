@@ -83,13 +83,13 @@ controller or the xyz file, and `RunTrajectory` returns `"guard"` until the file
 
 ## Tests
 
-`TestEngineAdapter.py` (6 tests) and `TestEngineLoop.py` (12 tests) run with the rest of the
+`TestEngineAdapter.py` (6 tests) and `TestEngineLoop.py` (13 tests) run with the rest of the
 suite when ASE is installed and are skipped without it. The loop tests use a toy system of
 12 Zr, 4 C and one O2 molecule under one Morse potential (`EngineToySystem.py`): three
 segments with the expected O2 additions, continuity between segments, restart, stop on
 `MaxRuntime`, the guard.
 
-`TestEnginePipeline.py` (10 tests) sends a toy problem through the whole pipeline:
+`TestEnginePipeline.py` (11 tests) sends a toy problem through the whole pipeline:
 `SGUSCHI.main` on a workspace with three input files, two trajectories, one engine process
 each, three segments through the controller, `MaxRuntime` stop, a second call that finds
 everything done, continuation after `MaxRuntime` is raised, `--prepare-only`, and refusal
@@ -103,8 +103,11 @@ new row of `RateAnalysis.csv`, the next POSCAR and the 80 frames appended to the
 have to agree, and the decision has to equal the recorded one (O2 added in 456, one CO
 removed in 493, nothing in 500).
 
-Not tested: the Nose-Hoover chain on ASE older than 3.24 (the class is missing there), runs
-longer than three segments.
+The toy runs use the Langevin thermostat, which every ASE version has. The two tests of
+the Nose-Hoover chain, the default of the engine, are skipped on ASE older than 3.24,
+where the class is missing.
+
+Not tested: runs longer than three segments.
 
 ## Differences from the VASP loop
 

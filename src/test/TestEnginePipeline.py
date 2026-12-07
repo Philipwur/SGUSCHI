@@ -79,8 +79,12 @@ def CountFrames(XYZPath):
     return sum(1 for Line in XYZPath.read_text().splitlines() if Line.startswith("Lattice="))
 
 
-def TestToyProblemRunsFromInputFilesToFinishedTrajectories(tmp_path, monkeypatch, capsys):
-    WriteWorkspace(tmp_path)
+@pytest.mark.parametrize("Thermostat", ["langevin", "nose-hoover"])
+def TestToyProblemRunsFromInputFilesToFinishedTrajectories(tmp_path, monkeypatch, capsys, Thermostat):
+    if Thermostat == "nose-hoover":
+        pytest.importorskip("ase.md.nose_hoover_chain")     # missing in ASE older than 3.24
+    WriteWorkspace(tmp_path, OxParamsText.replace("EngineThermostat = langevin",
+                                                  "EngineThermostat = " + Thermostat))
     assert Invoke(monkeypatch, tmp_path) == 0
     Out = capsys.readouterr().out
     assert "engine loop (ase) started" in Out and "volsearch_cont" not in Out
