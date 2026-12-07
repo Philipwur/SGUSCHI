@@ -1,0 +1,96 @@
+# MD engines other than VASP
+
+Status: experimental, on branch `MDEngines`. The VASP workflow is unchanged and does not
+import this code.
+
+The package `src/engines` runs the oxidation loop with the molecular dynamics of a segment
+done by something other than a VASP job. The oxidation controller is the same
+`workflow/OxidationStep.py` that `volsearch_cont` calls. Two uses are in mind: cheap test
+problems that go through the loop in seconds, and production runs with an interatomic
+potential.
+
+## What it does
+
+`volsearch_cont` submits a VASP job of NSW steps, builds the next POSCAR from the CONTCAR
+and calls `OxidationStep.py`. `engines/Driver.py` keeps that order:
+
+1. read `Dir_VolSearch/POSCAR` (positions and velocities),
+2. run `StepsPerSegment` MD steps with the engine and store them as `<n>/Segment.npz`,
+3. write the POSCAR from the end of the segment,
+4. call `OxidationStep.main`. During the call `VaspIO.OutcarParser` is swapped for a
+   function that returns the stored segment in the same form, and put back afterwards.
+
+The workspace layout is the usual one (`OxParams`, `CovalentRadii`, `xyz_files/`,
+`<Trajectory>/Dir_VolSearch/` with `POSCAR`, `RateAnalysis.csv` and numbered step folders),
+so the xyz trajectory and `RateAnalysis.csv` come out in the usual formats.
+
+| File | Content |
+|---|---|
+| `engines/Adapter.py` | Position, cell and velocity tables to and from `ase.Atoms`, a segment as `OutcarParser` output |
+| `engines/Engines.py` | `Segment`, `AseEngine` (Nose-Hoover chain, Langevin or no thermostat), `SegmentFromFrames` |
+| `engines/Driver.py` | `SetUpWorkspace`, `RunSegment`, `CallController`, `RunTrajectory`, `Guard` |
+
+An engine is any object with `Run(Structure, NSteps) -> Segment`. A LAMMPS back end has to
+offer that call and nothing else.
+
+## Use
+
+```python
+from ase.calculators.morse import MorsePotential      # any ASE calculator
+from engines import Driver
+from engines.Engines import AseEngine
+
+Engine = AseEngine(MorsePotential(), TemperatureK=1273, TimeStepFs=1.0, Thermostat="nose-hoover")
+WorkDir = Driver.SetUpWorkspace("Root", "Run_1", StartAtoms)      # ase.Atoms, slab normal along x
+Driver.RunTrajectory(WorkDir, Engine, StepsPerSegment=80, Guard=Driver.Guard())
+```
+
+Calling `RunTrajectory` again on the same `WorkDir` continues the run. `MaxRuntime` (ps) in
+`OxParams` ends it through the `volsearch_is_done` file. `InitO2Count` in `OxParams` has to
+be the number of O2 molecules in the start structure.
+
+`Guard` is an optional sanity check. A segment is refused when two atoms are closer than
+0.7 times the sum of their covalent radii or the temperature leaves 0.3 to 3 times the
+thermostat setting. The refused segment stays in its step folder, does not reach the
+controller or the xyz file, and `RunTrajectory` returns `"guard"` until the file
+`engine_stopped` is removed by hand.
+
+## Tests
+
+`TestEngineAdapter.py` (6 tests) and `TestEngineLoop.py` (12 tests) run with the rest of the
+suite when ASE is installed and are skipped without it. The loop tests use a toy system of
+12 Zr, 4 C and one O2 molecule under one Morse potential (`EngineToySystem.py`): three
+segments with the expected O2 additions, continuity between segments, restart, stop on
+`MaxRuntime`, the guard.
+
+`TestEngineRecordedSegments.py` (3 tests) needs a recorded AIMD run and is skipped unless
+the environment variable `SGUSCHI_AIMD_ZIP` names the archive `ZrC.zip`. Three step folders
+of the run ZrC 1273 K run 2 (456, 493, 500) go through the controller once from the real
+OUTCAR and once through the engine path, with the frames read by ASE's OUTCAR reader. The
+new row of `RateAnalysis.csv`, the next POSCAR and the 80 frames appended to the xyz file
+have to agree, and the decision has to equal the recorded one (O2 added in 456, one CO
+removed in 493, nothing in 500).
+
+Not tested: the Nose-Hoover chain on ASE older than 3.24 (the class is missing there), runs
+longer than three segments.
+
+## Differences from the VASP loop
+
+- The cell is fixed. `volsearch_cont` rescales it between VASP jobs from the averaged
+  pressure.
+- The time step is fixed. `AdjustPOTIM` follows the convergence of the electronic loop,
+  which a calculator without one does not have.
+- Frame i of a segment is the structure after step i + 1, so the last frame is the
+  structure the controller sees in the POSCAR. In a VASP OUTCAR the first frame is the
+  start structure and the CONTCAR is one step after the last frame.
+- The thermostat starts fresh in every segment, as with VASP, because the POSCAR carries
+  no thermostat state.
+
+## Not yet there
+
+- `SGUSCHI.py` does not know about engines. A run is set up and started from Python as
+  shown above, not from `OxParams` and `OxidationMaster`.
+- No LAMMPS back end.
+- If the process is killed inside the controller call, after the frames were appended to
+  the xyz file and before `RateAnalysis.csv` was written, the frames are appended a second
+  time on restart. The VASP loop has the same gap.
