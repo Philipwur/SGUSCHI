@@ -47,6 +47,7 @@ EngineTimeStep       = 1.0          # fs
 EngineSteps          = 80           # MD steps between two controller calls
 EngineThermostat     = nose-hoover  # or langevin, none
 EngineThermostatSteps = 40          # time constant of the thermostat in MD steps
+EngineThermostatChain = 3           # thermostat variables of the Nosé-Hoover chain, 1 = single thermostat
 EngineGuard          = on           # off skips the sanity check described below
 MaxRuntime           = 100          # ps, required: nothing else ends an engine run
 
@@ -97,6 +98,10 @@ slowly than that, so the default couples more loosely than such an AIMD. When an
 has to repeat an AIMD, calibrate the value: take the temperature per step inside segments
 of both runs and compare the lag of the first minimum of its autocorrelation, which is half
 a swing, and the spread of the segment means.
+
+`EngineThermostatChain` is the number of thermostat variables of the Nosé-Hoover chain. The
+default of 3 is that of ASE. With 1 the thermostat is a single Nosé-Hoover thermostat, the
+kind VASP uses with `SMASS >= 0`.
 
 ### Start velocities
 

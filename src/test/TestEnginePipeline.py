@@ -261,6 +261,10 @@ def TestThermostatTimeConstantComesFromOxParams():
     assert Driver.BuildEngine(dict(Base, EngineThermostatSteps="9"), 300.0).DampingSteps == 9.0
     with pytest.raises(ValueError, match="EngineThermostatSteps"):
         Driver.CheckEngineParams(dict(Base, EngineThermostatSteps="0"))
+    assert Driver.BuildEngine(Base, 300.0).ChainLength == 3
+    assert Driver.BuildEngine(dict(Base, EngineThermostatChain="1"), 300.0).ChainLength == 1
+    with pytest.raises(ValueError, match="EngineThermostatChain"):
+        Driver.CheckEngineParams(dict(Base, EngineThermostatChain="0"))
 
 
 def TestWithoutEngineKeyTheVaspPathIsChosen(tmp_path):

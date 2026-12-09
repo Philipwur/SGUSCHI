@@ -129,6 +129,9 @@ class AseEngine:
         VASP with SMASS = 0 sets a period of 40 steps, so the default of 40 here couples
         more loosely than such an AIMD. To repeat an AIMD, set the value so that the
         temperature of the two runs swings alike (see docs/md-engines.md).
+    ChainLength
+        Number of thermostat variables of the Nose-Hoover chain. 1 is a single Nose-Hoover
+        thermostat, which is what VASP uses with SMASS >= 0. 3 is the default of ASE.
     TimeStepFs
         Fixed. With VASP, AdjustPOTIM changes the step between jobs to follow how fast
         the electronic loop converges. A calculator without an electronic loop gains
@@ -140,9 +143,12 @@ class AseEngine:
 
     def __init__(self, Calculator, TemperatureK: float, TimeStepFs: float = 1.0,
                  Thermostat: str = "nose-hoover", DampingSteps: float = 40.0,
-                 Seed: Optional[int] = None):
+                 Seed: Optional[int] = None, ChainLength: int = 3):
         if Thermostat not in ("nose-hoover", "langevin", "none"):
             raise ValueError(f"Unknown thermostat {Thermostat!r}.")
+        if int(ChainLength) < 1:
+            raise ValueError("ChainLength must be 1 or larger.")
+        self.ChainLength = int(ChainLength)
         self.Calculator = Calculator
         self.TemperatureK = float(TemperatureK)
         self.TimeStepFs = float(TimeStepFs)
@@ -160,7 +166,8 @@ class AseEngine:
                 raise ImportError("The Nose-Hoover chain needs ASE 3.24 or later. "
                                   "Use Thermostat='langevin' with this ASE.") from Error
             return NoseHooverChainNVT(Structure, timestep=TimeStep,
-                                      temperature_K=self.TemperatureK, tdamp=Damping)
+                                      temperature_K=self.TemperatureK, tdamp=Damping,
+                                      tchain=self.ChainLength)
         if self.Thermostat == "langevin":
             from ase.md.langevin import Langevin
             return Langevin(Structure, TimeStep, temperature_K=self.TemperatureK,
