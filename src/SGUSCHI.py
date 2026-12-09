@@ -50,6 +50,7 @@ VOLSEARCH_CONT = REPO_ROOT / "src" / "dependencies" / "SLUSCHI_mod" / "volsearch
 SIMULATION_SUMMARY_SCRIPT = REPO_ROOT / "src" / "utils" / "SimulationSummary.py"
 WORKSPACE_SETUP_MODULE = REPO_ROOT / "src" / "preprocessing" / "WorkSpaceSetup.py"
 ENGINE_RUN_SCRIPT = REPO_ROOT / "src" / "engines" / "Run.py"
+ENGINE_PAUSED_EXIT = 3      # engines/Run.py: left the loop after EngineMaxHours, not a failure
 
 
 # ---------------------------------------------------------------------------
@@ -581,9 +582,12 @@ def RunOrchestration(WorkDir: Path, Params: dict, PendingDirs: List[Tuple[str, P
                 continue
             WriteMarker(Vsd / "job.exit", str(RC))
             StatusLog.Append(Vsd, "SGUSCHI", "exit", str(RC))
+            Paused = RC == ENGINE_PAUSED_EXIT and Commands[Label][1].startswith("engine loop")
             Status = "OK" if RC == 0 else "FAILED (exit {})".format(RC)
+            if Paused:
+                Status = "paused after EngineMaxHours, start SGUSCHI.py again to continue"
             print("  [{}] {} finished — {}".format(Label, Commands[Label][1], Status))
-            if RC != 0:
+            if RC != 0 and not Paused:
                 AllPassed = False
             del Procs[Label]
         if Procs:

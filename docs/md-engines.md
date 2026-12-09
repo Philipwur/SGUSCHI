@@ -48,6 +48,11 @@ EngineSteps          = 80           # MD steps between two controller calls
 EngineThermostat     = nose-hoover  # or langevin, none
 EngineGuard          = on           # off skips the sanity check described below
 MaxRuntime           = 100          # ps, required: nothing else ends an engine run
+
+# optional
+EngineMaxHours        = 3.5         # wall time after which the loop is left between two segments
+EngineStartStructures = Starts      # folder with one start structure per trajectory
+EngineSeed            = 1           # makes the start velocities repeatable
 ```
 
 `SGUSCHI.py` then prepares the trajectory folders with the usual vacuum and O2 placement,
@@ -58,6 +63,34 @@ unfinished trajectories, and raising `MaxRuntime` reopens finished ones, as with
 `SimulationSummary.py` reads the result as it is. Without the `Engine` key nothing changes.
 
 `JobSpecs` and `Relaxation = bulk` are refused together with an engine.
+
+### Wall-time limit
+
+The MD runs inside the cluster job that started `SGUSCHI.py`, so the time limit of that job
+ends it. With `EngineMaxHours` each engine loop leaves by itself between two segments once
+that wall time has passed, with exit code 3. `SGUSCHI.py` reports the trajectory as paused,
+not as failed, and the next call continues it. Set it a little below the time limit of the
+job. A job that is killed instead also continues, with the gap described under "Not yet
+there".
+
+### Start structures of your own
+
+With `EngineStartStructures` no start structure is built. Each trajectory starts from its
+own file in the named folder (relative to the workspace, or absolute). The file of
+trajectory `973_2` is the one named `973_2` plus an extension, for example `973_2.vasp` or
+`973_2.xyz`, in any format `ase.io.read` recognises from the extension. The structure is
+used as it is: it has to contain the gas, with the surface normal along x, and
+`InitO2Count` must be the number of O2 molecules in it by the rule of the controller. The
+setup checks that and stops before any folder is made if a file is missing or holds another
+number. Velocities in the file are kept, otherwise they are drawn. The `POSCAR` of the
+solid is not needed. This is the way to repeat runs from the start structures of earlier
+runs, for example of an AIMD ensemble.
+
+### Start velocities
+
+Without `EngineSeed` the velocities differ from call to call. With it, each trajectory gets
+a seed made from that number and its label, so the same `OxParams` gives the same start
+velocities again and no two trajectories share them.
 
 ## Use from Python
 
@@ -89,11 +122,13 @@ suite when ASE is installed and are skipped without it. The loop tests use a toy
 segments with the expected O2 additions, continuity between segments, restart, stop on
 `MaxRuntime`, the guard.
 
-`TestEnginePipeline.py` (11 tests) sends a toy problem through the whole pipeline:
+`TestEnginePipeline.py` (15 tests) sends a toy problem through the whole pipeline:
 `SGUSCHI.main` on a workspace with three input files, two trajectories, one engine process
 each, three segments through the controller, `MaxRuntime` stop, a second call that finds
-everything done, continuation after `MaxRuntime` is raised, `--prepare-only`, and refusal
-of bad engine settings before anything is written. It takes about 6 s.
+everything done, continuation after `MaxRuntime` is raised, `--prepare-only`, refusal
+of bad engine settings before anything is written, start structures of your own (used as
+they are, refused when missing or with the wrong number of O2), repeatable velocities, and
+a pause by `EngineMaxHours` that the next call continues. It takes about 10 s.
 
 `TestEngineRecordedSegments.py` (3 tests) needs a recorded AIMD run and is skipped unless
 the environment variable `SGUSCHI_AIMD_ZIP` names the archive `ZrC.zip`. Three step folders
@@ -107,7 +142,9 @@ The toy runs use the Langevin thermostat, which every ASE version has. The two t
 the Nose-Hoover chain, the default of the engine, are skipped on ASE older than 3.24,
 where the class is missing.
 
-Not tested: runs longer than three segments.
+Not tested in the suite: runs longer than three segments. Outside the suite, a run of a
+116-atom ZrC slab with ten O2 under a MACE model went through several hundred segments on a
+GPU node, with one restart (9 December 2026).
 
 ## Differences from the VASP loop
 
@@ -125,8 +162,8 @@ Not tested: runs longer than three segments.
 
 - No LAMMPS back end.
 - `JobSpecs` and bulk relaxation together with an engine.
-- A wall-time limit of its own. A killed engine loop continues from the last finished
-  segment when `SGUSCHI.py` is started again.
+- A killed engine loop continues from the last finished segment when `SGUSCHI.py` is
+  started again. `EngineMaxHours` avoids the kill.
 - If the process is killed inside the controller call, after the frames were appended to
   the xyz file and before `RateAnalysis.csv` was written, the frames are appended a second
   time on restart. The VASP loop has the same gap.

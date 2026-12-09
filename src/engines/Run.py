@@ -6,11 +6,14 @@ an Engine other than vasp. It can also be started by hand:
     python /path/to/SGUSCHI/src/engines/Run.py [Dir_VolSearch]
 
 Exit code 0: the run reached MaxRuntime. 2: the sanity check refused a segment (see the
-file engine_stopped). 1: anything else. Starting it again continues the trajectory.
+file engine_stopped). 3: EngineMaxHours of wall time have passed and the loop was left
+between two segments. 1: anything else. Starting it again continues the trajectory.
 """
 
 import sys
 from pathlib import Path
+
+PausedExitCode = 3      # not finished and nothing wrong: start again to continue
 
 SRC_DIR = Path(__file__).resolve().parents[1]
 if str(SRC_DIR) not in sys.path:
@@ -32,11 +35,12 @@ def main(Argv=None) -> int:
         return 1
     GuardOn = str(Params.get("EngineGuard", "on")).strip().lower() not in ("off", "false", "0", "no")
     Reason = Driver.RunTrajectory(WorkDir, Engine, StepsPerSegment=int(Params.get("EngineSteps", 80)),
+                                  MaxHours=Driver.MaxHoursOf(Params),
                                   Guard=Driver.Guard() if GuardOn else None)
     print("Engine loop in {} ended: {}".format(WorkDir, Reason))
     if Reason == "guard":
         print((WorkDir / Driver.StopName).read_text(encoding="utf-8").strip())
-    return {"done": 0, "guard": 2}.get(Reason, 1)
+    return {"done": 0, "guard": 2, "hours": PausedExitCode}.get(Reason, 1)
 
 
 if __name__ == "__main__":

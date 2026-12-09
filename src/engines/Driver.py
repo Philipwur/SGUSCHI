@@ -36,6 +36,7 @@ import csv
 import importlib
 import shutil
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -148,6 +149,11 @@ def SetUpWorkspace(RootDir, TrajectoryName: str, StartAtoms: Atoms,
 #   EngineSteps          = 80                         MD steps between controller calls
 #   EngineThermostat     = nose-hoover                or langevin, none
 #   EngineGuard          = on                         off skips the sanity check
+#   EngineMaxHours       = 3.5                        optional: leave the loop between two segments
+#                                                     after this wall time, to be started again
+#   EngineStartStructures = Starts                    optional: folder with one start structure per
+#                                                     trajectory, named <Label>.<extension>
+#   EngineSeed           = 1                          optional: makes the start velocities repeatable
 #   MaxRuntime           = ...                        ps, required: nothing else ends the run
 # ---------------------------------------------------------------------------
 
@@ -185,6 +191,56 @@ def CheckEngineParams(Params: Dict) -> None:
         raise ValueError("EngineSteps must be at least 1")
     if str(Params.get("EngineThermostat", "nose-hoover")).strip().lower() not in ("nose-hoover", "langevin", "none"):
         raise ValueError("EngineThermostat must be nose-hoover, langevin or none")
+    Hours = MaxHoursOf(Params)
+    if Hours is not None and Hours <= 0:
+        raise ValueError("EngineMaxHours must be larger than 0")
+    if str(Params.get("EngineSeed", "")).strip() != "":
+        int(Params["EngineSeed"])
+
+
+def MaxHoursOf(Params: Dict) -> Optional[float]:
+    """EngineMaxHours of OxParams as a number, None if it is not set."""
+    Text = str(Params.get("EngineMaxHours", "")).strip()
+    return float(Text) if Text else None
+
+
+def VelocitySeed(Params: Dict, Label: str) -> Optional[int]:
+    """Seed for the start velocities of trajectory Label: None without EngineSeed in OxParams.
+
+    Each trajectory gets its own seed, and the same OxParams gives the same velocities again.
+    """
+    Text = str(Params.get("EngineSeed", "")).strip()
+    if not Text:
+        return None
+    return (int(Text) + zlib.crc32(str(Label).encode("utf-8"))) % (2 ** 32)
+
+
+def StartStructureFile(RootDir, Params: Dict, Label: str) -> Optional[Path]:
+    """The start structure of trajectory Label, None if OxParams has no EngineStartStructures.
+
+    EngineStartStructures names a folder, relative to the workspace or absolute. The file of a
+    trajectory is the one whose name without extension is the label, for example 973_2.vasp
+    or 973_2.xyz. Any format that ase.io.read recognises from the extension will do.
+    """
+    Text = str(Params.get("EngineStartStructures", "")).strip().strip("\"'")
+    if not Text:
+        return None
+    Folder = Path(Text) if Path(Text).is_absolute() else Path(RootDir) / Text
+    Found = sorted(File for File in Folder.glob(Label + ".*") if File.is_file() and File.stem == Label)
+    if len(Found) != 1:
+        raise FileNotFoundError("EngineStartStructures: expected one file {}.<extension> in {}, found {}".format(
+            Label, Folder, len(Found)))
+    return Found[0]
+
+
+def CountO2(Structure: Atoms, CovalentRadii: Dict[str, float], AtomicRadiusTol: float) -> int:
+    """Number of O2 molecules in Structure by the rule of the controller (FindGases)."""
+    from workflow import OxidationAnalysis as an
+    Position, CellDim, _ = Adapter.AtomsToTables(Adapter.GroupByElement(Structure))
+    Gases = an.FindGases(Position, CellDim, CovalentRadii, AtomicRadiusTol=AtomicRadiusTol)
+    if Gases is None or Gases.empty:
+        return 0
+    return int(sum(1 for Molecule in Gases["Molecule"] if tuple(Molecule) == ("O", "O")))
 
 
 def BuildEngine(Params: Dict, TemperatureK: float):
@@ -208,14 +264,24 @@ def SetUpFromOxParams(RootDir, Params: Dict, Labels: List[str]) -> List[str]:
     The engine counterpart of preprocessing/WorkSpaceSetup.SetupWorkspace. It uses the
     same PreparePOSCAR (vacuum along x by GasRatio, InitO2Count O2 molecules) and needs
     only OxParams, CovalentRadii and the POSCAR of the solid. Velocities are drawn from
-    a Maxwell-Boltzmann distribution at the temperature of the folder.
-    """
-    from preprocessing import OxidationPreprocessing as opp
+    a Maxwell-Boltzmann distribution at the temperature of the folder, with the seed of
+    VelocitySeed.
 
+    With EngineStartStructures in OxParams nothing is built: each trajectory starts from
+    its own file (see StartStructureFile), which already holds the gas, and the POSCAR of
+    the solid is not needed. Velocities in the file are kept. The file must hold InitO2Count
+    O2 molecules by the rule of the controller, because the controller counts from there.
+    """
     RootDir = Path(RootDir)
-    Missing = [Name for Name in ("POSCAR", "CovalentRadii") if not (RootDir / Name).is_file()]
+    FromFiles = str(Params.get("EngineStartStructures", "")).strip() != ""
+    Needed = ("CovalentRadii",) if FromFiles else ("POSCAR", "CovalentRadii")
+    Missing = [Name for Name in Needed if not (RootDir / Name).is_file()]
     if Missing:
         raise FileNotFoundError("Missing required files: {}".format(", ".join(Missing)))
+    if FromFiles:
+        return _SetUpFromStartStructures(RootDir, Params, Labels)
+
+    from preprocessing import OxidationPreprocessing as opp
     Position, CellDim = vio.ReadPoscar(RootDir)
     Position = vio.FixElementFormatting(Position)
     LogLines = []
@@ -227,8 +293,41 @@ def SetUpFromOxParams(RootDir, Params: Dict, Labels: List[str]) -> List[str]:
             Position.copy(), CellDim.copy(), GasRatio=float(Params["GasRatio"]),
             InitO2=int(Params["InitO2Count"]))
         SetUpWorkspace(RootDir, Label, Adapter.TablesToAtoms(NewPosition, NewCellDim),
-                       TemperatureK=TemperatureFromLabel(Label))
+                       TemperatureK=TemperatureFromLabel(Label), Seed=VelocitySeed(Params, Label))
         LogLines.append("[{}] set up successfully".format(Label))
+    (RootDir / "xyz_files").mkdir(exist_ok=True)
+    return LogLines
+
+
+def _SetUpFromStartStructures(RootDir: Path, Params: Dict, Labels: List[str]) -> List[str]:
+    """SetUpFromOxParams for a workspace whose trajectories start from supplied structures.
+
+    All files are read and checked before the first folder is made, so a missing or unfit
+    file leaves the workspace as it was.
+    """
+    from ase.io import read
+
+    Radii = {K: float(V) for K, V in vio.ReadKeyValueFile(RootDir / "CovalentRadii").items()}
+    Expected = int(Params["InitO2Count"])
+    LogLines, Starts = [], {}
+    for Label in Labels:
+        if (RootDir / Label / "Dir_VolSearch").exists():
+            LogLines.append("[{}] already exists - skipped".format(Label))
+            continue
+        File = StartStructureFile(RootDir, Params, Label)
+        Structure = read(str(File))
+        Structure.set_pbc(True)
+        Unknown = sorted(set(Structure.get_chemical_symbols()) - set(Radii))
+        if Unknown:
+            raise ValueError("{}: no covalent radius for {}".format(File.name, ", ".join(Unknown)))
+        Found = CountO2(Structure, Radii, float(Params["AtomicRadiusTol"]))
+        if Found != Expected:
+            raise ValueError("{} holds {} O2 molecules, InitO2Count is {}".format(File.name, Found, Expected))
+        Starts[Label] = (File, Structure)
+    for Label, (File, Structure) in Starts.items():
+        SetUpWorkspace(RootDir, Label, Structure, TemperatureK=TemperatureFromLabel(Label),
+                       Seed=VelocitySeed(Params, Label))
+        LogLines.append("[{}] set up from {}".format(Label, File.name))
     (RootDir / "xyz_files").mkdir(exist_ok=True)
     return LogLines
 
