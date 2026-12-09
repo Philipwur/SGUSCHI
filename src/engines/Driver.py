@@ -148,6 +148,7 @@ def SetUpWorkspace(RootDir, TrajectoryName: str, StartAtoms: Atoms,
 #   EngineTimeStep       = 1.0                        fs
 #   EngineSteps          = 80                         MD steps between controller calls
 #   EngineThermostat     = nose-hoover                or langevin, none
+#   EngineThermostatSteps = 40                        time constant of the thermostat in MD steps
 #   EngineGuard          = on                         off skips the sanity check
 #   EngineMaxHours       = 3.5                        optional: leave the loop between two segments
 #                                                     after this wall time, to be started again
@@ -191,6 +192,8 @@ def CheckEngineParams(Params: Dict) -> None:
         raise ValueError("EngineSteps must be at least 1")
     if str(Params.get("EngineThermostat", "nose-hoover")).strip().lower() not in ("nose-hoover", "langevin", "none"):
         raise ValueError("EngineThermostat must be nose-hoover, langevin or none")
+    if float(Params.get("EngineThermostatSteps", 40.0)) <= 0:
+        raise ValueError("EngineThermostatSteps must be larger than 0")
     Hours = MaxHoursOf(Params)
     if Hours is not None and Hours <= 0:
         raise ValueError("EngineMaxHours must be larger than 0")
@@ -250,7 +253,8 @@ def BuildEngine(Params: Dict, TemperatureK: float):
     Calculator = getattr(importlib.import_module(ModuleName), CallableName)(**_CalculatorArgs(Params))
     return AseEngine(Calculator, TemperatureK=TemperatureK,
                      TimeStepFs=float(Params.get("EngineTimeStep", 1.0)),
-                     Thermostat=str(Params.get("EngineThermostat", "nose-hoover")).strip().lower())
+                     Thermostat=str(Params.get("EngineThermostat", "nose-hoover")).strip().lower(),
+                     DampingSteps=float(Params.get("EngineThermostatSteps", 40.0)))
 
 
 def TemperatureFromLabel(Label: str) -> float:

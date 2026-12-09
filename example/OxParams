@@ -32,6 +32,7 @@ OSmoothing = 0.001     #Smoothing parameter for O2 count analysis
 # EngineTimeStep = 1.0   # fs
 # EngineSteps = 80       # MD steps between two controller calls
 # EngineThermostat = nose-hoover
+# EngineThermostatSteps = 40        # time constant of the thermostat in MD steps (not its period)
 # EngineMaxHours = 3.5              # optional: pause between two segments after this wall time
 # EngineStartStructures = Starts    # optional: folder with <Label>.<extension> per trajectory
 # EngineSeed = 1                    # optional: repeatable start velocities

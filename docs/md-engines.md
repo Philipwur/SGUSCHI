@@ -46,6 +46,7 @@ EngineCalculatorArgs = {"epsilon": 2.0, "r0": 1.2}            # its keyword argu
 EngineTimeStep       = 1.0          # fs
 EngineSteps          = 80           # MD steps between two controller calls
 EngineThermostat     = nose-hoover  # or langevin, none
+EngineThermostatSteps = 40          # time constant of the thermostat in MD steps
 EngineGuard          = on           # off skips the sanity check described below
 MaxRuntime           = 100          # ps, required: nothing else ends an engine run
 
@@ -85,6 +86,17 @@ setup checks that and stops before any folder is made if a file is missing or ho
 number. Velocities in the file are kept, otherwise they are drawn. The `POSCAR` of the
 solid is not needed. This is the way to repeat runs from the start structures of earlier
 runs, for example of an AIMD ensemble.
+
+### Thermostat time constant
+
+`EngineThermostatSteps` is the time constant of the thermostat in MD steps: `tdamp` of ASE
+for the Nosé-Hoover chain, the inverse friction for Langevin. It is not the period with
+which the temperature swings. VASP with `SMASS = 0` chooses a Nosé mass for a period of 40
+steps, and a Nosé-Hoover chain with a time constant of 40 steps swings several times more
+slowly than that, so the default couples more loosely than such an AIMD. When an engine run
+has to repeat an AIMD, calibrate the value: take the temperature per step inside segments
+of both runs and compare the lag of the first minimum of its autocorrelation, which is half
+a swing, and the spread of the segment means.
 
 ### Start velocities
 

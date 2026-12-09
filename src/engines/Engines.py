@@ -119,11 +119,16 @@ class AseEngine:
 
     Thermostat
         "nose-hoover"  NoseHooverChainNVT, the closest ASE has to the Nose thermostat
-                       of the AIMD (SMASS 0, period 40 steps). Needs ASE 3.24 or later.
+                       of the AIMD. Needs ASE 3.24 or later.
         "langevin"     Langevin, works with older ASE.
         "none"         velocity Verlet, constant energy.
     DampingSteps
-        Time constant of the thermostat in MD steps.
+        Time constant of the thermostat in MD steps (tdamp of ASE for the Nose-Hoover
+        chain, 1 / friction for Langevin). This is not the period with which the
+        temperature swings: for the Nose-Hoover chain the period is several times longer.
+        VASP with SMASS = 0 sets a period of 40 steps, so the default of 40 here couples
+        more loosely than such an AIMD. To repeat an AIMD, set the value so that the
+        temperature of the two runs swings alike (see docs/md-engines.md).
     TimeStepFs
         Fixed. With VASP, AdjustPOTIM changes the step between jobs to follow how fast
         the electronic loop converges. A calculator without an electronic loop gains

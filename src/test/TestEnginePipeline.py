@@ -253,6 +253,16 @@ def TestMaxHoursPausesTheRunAndTheNextCallContinues(tmp_path, monkeypatch, capsy
     assert CountFrames(tmp_path / "xyz_files" / "300_1.xyz") == 60
 
 
+def TestThermostatTimeConstantComesFromOxParams():
+    from engines import Driver
+
+    Base = {"Engine": "ase", "EngineCalculator": "ase.calculators.morse:MorsePotential", "MaxRuntime": "1"}
+    assert Driver.BuildEngine(Base, 300.0).DampingSteps == 40.0
+    assert Driver.BuildEngine(dict(Base, EngineThermostatSteps="9"), 300.0).DampingSteps == 9.0
+    with pytest.raises(ValueError, match="EngineThermostatSteps"):
+        Driver.CheckEngineParams(dict(Base, EngineThermostatSteps="0"))
+
+
 def TestWithoutEngineKeyTheVaspPathIsChosen(tmp_path):
     WriteWorkspace(tmp_path, OxParamsText.replace("Engine = ase", ""))
     (tmp_path / "300_1" / "Dir_VolSearch").mkdir(parents=True)
