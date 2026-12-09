@@ -142,3 +142,84 @@ def TestUpdateCellTwiceForOneSegmentGivesTheSameFiles(tmp_path, monkeypatch):
     A = Driver.UpdateCell(Work, Seg, 1, Settings); TextA = (Work / Driver.CellHistoryName).read_text()
     B = Driver.UpdateCell(Work, Seg, 1, Settings); TextB = (Work / Driver.CellHistoryName).read_text()
     assert np.array_equal(A, B) and TextA == TextB and len(pd.read_csv(Work / Driver.CellHistoryName)) == 1
+
+
+def TestSecondRowIsAddedAtTheEndWithoutReplacingTheFile(tmp_path, monkeypatch):
+    WriteWorkspace(tmp_path, StressParamsText + "EngineCellUpdate = on\nEngineCellFactor = 30000\n")
+    assert Invoke(monkeypatch, tmp_path) == 0
+    Work = tmp_path / "300_1" / "Dir_VolSearch"
+    Settings = {"Target": 0.0, "Average": 3, "Factor": 30000.0}
+    Before = (Work / Driver.CellHistoryName).read_text()
+    assert len(pd.read_csv(Work / Driver.CellHistoryName)) == 2
+
+    def NoReplace(*Args):
+        raise AssertionError("the history file was replaced")
+    monkeypatch.setattr(Driver.Path, "replace", NoReplace)
+    Driver.UpdateCell(Work, Segment.Load(Work / "3"), 3, Settings)
+    After = (Work / Driver.CellHistoryName).read_text()
+    assert After.startswith(Before) and list(pd.read_csv(Work / Driver.CellHistoryName)["Step"]) == [1, 2, 3]
+    assert not (Work / (Driver.CellHistoryName + ".tmp")).exists()
+
+
+def TestAddedRowReadsLikeARowOfAWholeFile(tmp_path, monkeypatch):
+    WriteWorkspace(tmp_path, StressParamsText + "EngineCellUpdate = on\nEngineCellFactor = 30000\n")
+    assert Invoke(monkeypatch, tmp_path) == 0
+    Work = tmp_path / "300_1" / "Dir_VolSearch"
+    Settings = {"Target": 0.0, "Average": 3, "Factor": 30000.0}
+    Seg = Segment.Load(Work / "2")
+    Driver.UpdateCell(Work, Seg, 2, Settings)      # rows 1 and 2, file replaced
+    Whole = (Work / Driver.CellHistoryName).read_text()
+    Driver.UpdateCell(Work, Segment.Load(Work / "1"), 1, Settings)    # row 1 alone
+    Driver.UpdateCell(Work, Seg, 2, Settings)      # row 2 added at the end
+    assert (Work / Driver.CellHistoryName).read_text() == Whole
+
+
+def TestRefusedWriteIsTriedAgain(monkeypatch):
+    Calls = []
+
+    def Action():
+        Calls.append(1)
+        if len(Calls) < 3:
+            raise PermissionError(13, "Permission denied")
+        return "written"
+    monkeypatch.setattr(Driver, "FilePauseSeconds", 0.01)
+    assert Driver._Patiently(Action) == "written" and len(Calls) == 3
+
+    monkeypatch.setattr(Driver, "FileWaitSeconds", 0.05)
+
+    def Never():
+        raise PermissionError(13, "Permission denied")
+    with pytest.raises(PermissionError):
+        Driver._Patiently(Never)
+
+
+def TestCellUpdateLeftOutByAnInterruptionIsMadeOnTheNextStart(tmp_path, monkeypatch):
+    """The run stops after the controller call of segment 2 and before its cell update."""
+    WriteWorkspace(tmp_path, StressParamsText.replace("NSims = 2", "NSims = 1") + "EngineCellUpdate = on\nEngineCellFactor = 30000\n")
+    assert Invoke(monkeypatch, tmp_path, Prepare=True) == 0
+    Work = tmp_path / "300_1" / "Dir_VolSearch"
+    Params = Driver.vio.ReadKeyValueFile(tmp_path / "OxParams")
+    Settings = Driver.CellUpdateOf(Params)
+    RealUpdate = Driver.UpdateCell
+
+    def Interrupted(WorkDir, Seg, Step, Settings):
+        if Step == 2:
+            raise PermissionError(13, "Permission denied")
+        return RealUpdate(WorkDir, Seg, Step, Settings)
+    monkeypatch.setattr(Driver, "UpdateCell", Interrupted)
+    with pytest.raises(PermissionError):
+        Driver.RunTrajectory(Work, Driver.BuildEngine(Params, 300.0), 20, CellUpdate=Settings)
+    assert Driver.NextStep(Work) == 3 and list(pd.read_csv(Work / Driver.CellHistoryName)["Step"]) == [1]
+    Second = Segment.Load(Work / "2")
+    assert np.allclose(Driver.ReadCurrentAtoms(Work).cell.array, Second.Cell, atol=2e-6)
+
+    monkeypatch.setattr(Driver, "UpdateCell", RealUpdate)
+    assert Driver.RunTrajectory(Work, Driver.BuildEngine(Params, 300.0), 20, CellUpdate=Settings) == "done"
+    History = pd.read_csv(Work / Driver.CellHistoryName)
+    assert list(History["Step"]) == [1, 2]
+    Pressures = History[["PXX", "PYY", "PZZ", "PXY", "PYZ", "PZX"]].to_numpy()
+    assert np.allclose(Pressures[1], Driver.SegmentPressure(Second))
+    Third = Segment.Load(Work / "3")
+    assert np.allclose(Third.Cell, Driver.PredictCell(Second.Cell, Pressures, 3, 30000.0), atol=2e-6)
+    assert not np.allclose(Third.Cell, Second.Cell, atol=1e-5)
+    assert Driver.CatchUpCell(Work, Settings) is False

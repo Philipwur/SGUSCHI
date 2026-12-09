@@ -58,6 +58,8 @@ DefaultCovalentRadii = {"Zr": 1.45, "O": 0.66, "C": 0.76}
 
 LogName = "EngineLog.csv"
 CellHistoryName = "CellPressureHistory.csv"
+FileWaitSeconds = 300.0     # how long a refused write of the history is tried again
+FilePauseSeconds = 2.0
 EVPerCubicAngstromInKbar = 1602.1766208
 BoltzmannJPerK = 1.380649e-23
 StopName = "engine_stopped"
@@ -278,14 +280,13 @@ def UpdateCell(WorkDir, Seg: Segment, Step: int, Settings: Dict) -> np.ndarray:
     WorkDir = Path(WorkDir)
     Columns = ["Step"] + ["Cell{}{}".format(I, J) for I in "123" for J in "xyz"] + ["PXX", "PYY", "PZZ", "PXY", "PYZ", "PZX"]
     HistoryPath = WorkDir / CellHistoryName
-    History = pd.read_csv(HistoryPath) if HistoryPath.exists() else pd.DataFrame(columns=Columns)
-    History = History[History["Step"] < Step]
-    Row = [int(Step)] + list(np.asarray(Seg.Cell, float).ravel()) + list(SegmentPressure(Seg, Settings["Target"]))
-    History = pd.concat([History, pd.DataFrame([Row], columns=Columns)], ignore_index=True)
+    Stored = pd.read_csv(HistoryPath, float_precision="round_trip") if HistoryPath.exists() else pd.DataFrame(columns=Columns)
+    Kept = Stored[Stored["Step"] < Step]
+    Row = [int(Step)] + [float(X) for X in np.asarray(Seg.Cell, float).ravel()] + [float(X) for X in SegmentPressure(Seg, Settings["Target"])]
+    NewRow = pd.DataFrame([Row], columns=Columns)
+    History = pd.concat([Kept, NewRow], ignore_index=True) if len(Kept) else NewRow.copy()
     History["Step"] = History["Step"].astype(int)
-    Temporary = WorkDir / (CellHistoryName + ".tmp")
-    History.to_csv(Temporary, index=False)
-    Temporary.replace(HistoryPath)
+    NewRow["Step"] = NewRow["Step"].astype(int)
 
     NewCell = PredictCell(Seg.Cell, History[Columns[10:]].to_numpy(float), Settings["Average"], Settings["Factor"])
     if not np.all(np.isfinite(NewCell)) or np.linalg.det(NewCell) <= 0:
@@ -293,7 +294,65 @@ def UpdateCell(WorkDir, Seg: Segment, Step: int, Settings: Dict) -> np.ndarray:
     Structure = ReadCurrentAtoms(WorkDir)
     Structure.set_cell(NewCell, scale_atoms=True)
     vio.WritePoscar(WorkDir, *Adapter.AtomsToTables(Structure))
+
+    # The row is written after the POSCAR, so a row in the history says that the cell of
+    # that segment was adjusted (CatchUpCell relies on it). In the usual case it is added
+    # at the end of the file. The file is replaced only when rows had to go, which is the
+    # case when a segment is done again.
+    if HistoryPath.exists() and len(Kept) == len(Stored):
+        def Write():
+            with open(HistoryPath, "a", newline="", encoding="utf-8") as Handle:
+                NewRow.to_csv(Handle, header=False, index=False)
+    else:
+        def Write():
+            Temporary = WorkDir / (CellHistoryName + ".tmp")
+            History.to_csv(Temporary, index=False)
+            Temporary.replace(HistoryPath)
+    _Patiently(Write)
     return NewCell
+
+
+def _Patiently(Action):
+    """Call Action, and again after a pause for as long as the file system refuses it.
+
+    On a network share a file cannot be replaced, and sometimes not be written, while
+    another computer has it open. The refusal ends when that computer lets go. After
+    FileWaitSeconds the error is raised.
+    """
+    End = time.time() + FileWaitSeconds
+    while True:
+        try:
+            return Action()
+        except PermissionError:
+            if time.time() >= End:
+                raise
+            time.sleep(FilePauseSeconds)
+
+
+def CatchUpCell(WorkDir, Settings: Dict) -> bool:
+    """Make a cell update that an interruption left out. True if one was made.
+
+    The controller counts a segment before its cell update is made. If the run stopped in
+    between, the last counted segment has no row in the history. Its update is then made
+    from the stored segment, so the continued run is the run that was not interrupted.
+    """
+    WorkDir = Path(WorkDir)
+    Last = NextStep(WorkDir) - 1
+    Folder = WorkDir / str(Last)
+    if Last < 1 or (WorkDir / "volsearch_is_done").exists() or not (Folder / Segment.FileName).exists():
+        return False
+    if (WorkDir / str(Last + 1) / Segment.FileName).exists():
+        return False    # the next segment has run already, in the cell as it was
+    HistoryPath = WorkDir / CellHistoryName
+    if HistoryPath.exists():
+        Steps = pd.read_csv(HistoryPath)["Step"]
+        if len(Steps) and int(Steps.max()) >= Last:
+            return False
+    Seg = Segment.Load(Folder)
+    if Seg.Stress is None:
+        return False    # the segment ran without the cell update
+    UpdateCell(WorkDir, Seg, Last, Settings)
+    return True
 
 
 def MaxHoursOf(Params: Dict) -> Optional[float]:
@@ -526,6 +585,8 @@ def RunTrajectory(WorkDir, Engine, StepsPerSegment: int = 80,
     WorkDir = Path(WorkDir)
     Start = time.time()
     Done = 0
+    if CellUpdate is not None:
+        CatchUpCell(WorkDir, CellUpdate)
     while True:
         if (WorkDir / "volsearch_is_done").exists():
             return "done"

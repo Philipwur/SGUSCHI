@@ -120,6 +120,12 @@ the segment ran in and the six pressure terms (XX YY ZZ XY YZ ZX, kbar, positive
 cell pushes outwards). `Segment.npz` then also holds `Stress` (frames x 6, eV per cubic
 Angstrom, ASE order and sign, without the kinetic part).
 
+A new row is added at the end of the history file, so the file can be read while the run
+goes on. If a write is refused because another computer has the file open, which happens
+on network shares, it is tried again for five minutes. If a run stops between the
+controller call and the cell update of a segment, the update is made when the run is
+started again.
+
 Two things differ from the VASP path. There is no Pulay term, because a calculator without
 a plane-wave basis has no Pulay stress. And the cell is only as good as the stress of the
 calculator: check it against reference stresses before the update is switched on, in
