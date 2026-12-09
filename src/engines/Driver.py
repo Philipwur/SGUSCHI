@@ -57,6 +57,9 @@ DefaultOxParams = {"InitO2Count": 10, "GasRatio": 2, "AtomicRadiusTol": 1.50,
 DefaultCovalentRadii = {"Zr": 1.45, "O": 0.66, "C": 0.76}
 
 LogName = "EngineLog.csv"
+CellHistoryName = "CellPressureHistory.csv"
+EVPerCubicAngstromInKbar = 1602.1766208
+BoltzmannJPerK = 1.380649e-23
 StopName = "engine_stopped"
 
 
@@ -150,6 +153,10 @@ def SetUpWorkspace(RootDir, TrajectoryName: str, StartAtoms: Atoms,
 #   EngineThermostat     = nose-hoover                or langevin, none
 #   EngineThermostatSteps = 40                        time constant of the thermostat in MD steps
 #   EngineThermostatChain = 3                         thermostat variables of the Nose-Hoover chain (1 = single)
+#   EngineCellUpdate     = off                        on: adjust the cell after each segment, as volsearch_cont does
+#   EngineCellPressure   = 0.0                        target pressure in kbar (press of job.in)
+#   EngineCellAverage    = 3                          segments the pressure is averaged over (navg of job.in)
+#   EngineCellFactor     = 3000000                    kbar, larger is slower (factor of job.in)
 #   EngineGuard          = on                         off skips the sanity check
 #   EngineMaxHours       = 3.5                        optional: leave the loop between two segments
 #                                                     after this wall time, to be started again
@@ -197,11 +204,96 @@ def CheckEngineParams(Params: Dict) -> None:
         raise ValueError("EngineThermostatSteps must be larger than 0")
     if int(float(Params.get("EngineThermostatChain", 3))) < 1:
         raise ValueError("EngineThermostatChain must be 1 or larger")
+    CellUpdateOf(Params)
     Hours = MaxHoursOf(Params)
     if Hours is not None and Hours <= 0:
         raise ValueError("EngineMaxHours must be larger than 0")
     if str(Params.get("EngineSeed", "")).strip() != "":
         int(Params["EngineSeed"])
+
+
+def CellUpdateOf(Params: Dict) -> Optional[Dict]:
+    """Settings of the cell update, or None when EngineCellUpdate is not switched on.
+
+    Target in kbar, Average in segments, Factor in kbar: press, navg and factor of the
+    job.in of a VASP run.
+    """
+    Text = str(Params.get("EngineCellUpdate", "off")).strip().lower()
+    if Text not in ("on", "off", "true", "false", "yes", "no", "1", "0"):
+        raise ValueError("EngineCellUpdate must be on or off")
+    if Text in ("off", "false", "no", "0"):
+        return None
+    Settings = {"Target": float(Params.get("EngineCellPressure", 0.0)),
+                "Average": int(float(Params.get("EngineCellAverage", 3))),
+                "Factor": float(Params.get("EngineCellFactor", 3000000.0))}
+    if Settings["Average"] < 1:
+        raise ValueError("EngineCellAverage must be 1 or larger")
+    if not np.isfinite(Settings["Factor"]) or Settings["Factor"] == 0:
+        raise ValueError("EngineCellFactor must be a number other than 0")
+    return Settings
+
+
+def SegmentPressure(Seg: Segment, TargetKbar: float = 0.0) -> np.ndarray:
+    """The pressure that drives the cell update, from one segment. Six numbers in kbar, in
+    the order XX YY ZZ XY YZ ZX, positive when the cell pushes outwards.
+
+    Same sum as PressureAvg of the VASP path: the mean stress of all steps, and on the
+    three diagonal terms the kinetic pressure N k T / V at the thermostat temperature minus
+    the target pressure. A calculator without a plane-wave basis has no Pulay stress, so
+    that term of the VASP path has no counterpart here.
+    """
+    if Seg.Stress is None:
+        raise ValueError("The segment holds no stress. The engine must run with RecordStress.")
+    Mean = np.asarray(Seg.Stress, float).mean(axis=0)
+    if not np.all(np.isfinite(Mean)):
+        raise ValueError("The stress of the segment is not finite.")
+    Pressure = -EVPerCubicAngstromInKbar * Mean[[0, 1, 2, 5, 3, 4]]
+    Volume = abs(float(np.linalg.det(np.asarray(Seg.Cell, float))))
+    Kinetic = BoltzmannJPerK * float(Seg.TargetTemperature) * len(Seg.Symbols) / Volume * 1.0e22
+    Pressure[:3] += Kinetic - float(TargetKbar)
+    return Pressure
+
+
+def PredictCell(Cell: np.ndarray, Pressures: np.ndarray, Average: int, Factor: float) -> np.ndarray:
+    """The cell for the next segment. Same rule as DetermineSize of the VASP path.
+
+    Pressures holds one row per finished segment (XX YY ZZ XY YZ ZX, kbar). The mean of
+    the last Average rows, divided by Factor, is the strain: new cell = cell (1 + strain).
+    """
+    Pressures = np.atleast_2d(np.asarray(Pressures, float))
+    XX, YY, ZZ, XY, YZ, ZX = Pressures[-min(int(Average), len(Pressures)):].mean(axis=0) / float(Factor)
+    Scale = np.array([[1.0 + XX, XY, ZX], [XY, 1.0 + YY, YZ], [ZX, YZ, 1.0 + ZZ]])
+    return np.asarray(Cell, float) @ Scale
+
+
+def UpdateCell(WorkDir, Seg: Segment, Step: int, Settings: Dict) -> np.ndarray:
+    """Adjust the cell of the POSCAR in WorkDir after segment Step and return the new cell.
+
+    The pressure of the segment goes into CellPressureHistory.csv (one row per segment:
+    the cell the segment ran in and the six pressure terms). The atoms keep their
+    fractional positions and their velocities, as in the VASP path, where the new lattice
+    is written into the POSCAR of the next job. Calling it again for the same segment
+    gives the same files.
+    """
+    WorkDir = Path(WorkDir)
+    Columns = ["Step"] + ["Cell{}{}".format(I, J) for I in "123" for J in "xyz"] + ["PXX", "PYY", "PZZ", "PXY", "PYZ", "PZX"]
+    HistoryPath = WorkDir / CellHistoryName
+    History = pd.read_csv(HistoryPath) if HistoryPath.exists() else pd.DataFrame(columns=Columns)
+    History = History[History["Step"] < Step]
+    Row = [int(Step)] + list(np.asarray(Seg.Cell, float).ravel()) + list(SegmentPressure(Seg, Settings["Target"]))
+    History = pd.concat([History, pd.DataFrame([Row], columns=Columns)], ignore_index=True)
+    History["Step"] = History["Step"].astype(int)
+    Temporary = WorkDir / (CellHistoryName + ".tmp")
+    History.to_csv(Temporary, index=False)
+    Temporary.replace(HistoryPath)
+
+    NewCell = PredictCell(Seg.Cell, History[Columns[10:]].to_numpy(float), Settings["Average"], Settings["Factor"])
+    if not np.all(np.isfinite(NewCell)) or np.linalg.det(NewCell) <= 0:
+        raise ValueError(f"The cell update after segment {Step} gave an unusable cell.")
+    Structure = ReadCurrentAtoms(WorkDir)
+    Structure.set_cell(NewCell, scale_atoms=True)
+    vio.WritePoscar(WorkDir, *Adapter.AtomsToTables(Structure))
+    return NewCell
 
 
 def MaxHoursOf(Params: Dict) -> Optional[float]:
@@ -254,11 +346,14 @@ def BuildEngine(Params: Dict, TemperatureK: float):
     CheckEngineParams(Params)
     ModuleName, CallableName = (Part.strip() for Part in str(Params["EngineCalculator"]).split(":"))
     Calculator = getattr(importlib.import_module(ModuleName), CallableName)(**_CalculatorArgs(Params))
+    if CellUpdateOf(Params) is not None and "stress" not in getattr(Calculator, "implemented_properties", ["stress"]):
+        raise ValueError("EngineCellUpdate needs a calculator that gives the stress, and this one does not.")
     return AseEngine(Calculator, TemperatureK=TemperatureK,
                      TimeStepFs=float(Params.get("EngineTimeStep", 1.0)),
                      Thermostat=str(Params.get("EngineThermostat", "nose-hoover")).strip().lower(),
                      DampingSteps=float(Params.get("EngineThermostatSteps", 40.0)),
-                     ChainLength=int(float(Params.get("EngineThermostatChain", 3))))
+                     ChainLength=int(float(Params.get("EngineThermostatChain", 3))),
+                     RecordStress=CellUpdateOf(Params) is not None)
 
 
 def TemperatureFromLabel(Label: str) -> float:
@@ -411,7 +506,7 @@ def _Log(WorkDir: Path, Row: Dict) -> None:
 
 def RunTrajectory(WorkDir, Engine, StepsPerSegment: int = 80,
                   MaxSegments: Optional[int] = None, MaxHours: Optional[float] = None,
-                  Guard: Optional[Guard] = None) -> str:
+                  Guard: Optional[Guard] = None, CellUpdate: Optional[Dict] = None) -> str:
     """Run segments until something says stop. Returns the reason.
 
     "done"      OxidationStep wrote volsearch_is_done (MaxRuntime of OxParams reached)
@@ -424,6 +519,9 @@ def RunTrajectory(WorkDir, Engine, StepsPerSegment: int = 80,
     StepsPerSegment is NSW of the AIMD: the number of MD steps between two looks of the
     controller. EngineLog.csv in WorkDir gets one line per segment with the wall time of
     the MD and of the controller.
+
+    CellUpdate (the result of CellUpdateOf) switches on the adjustment of the cell after
+    each segment. The engine must then have been built with RecordStress.
     """
     WorkDir = Path(WorkDir)
     Start = time.time()
@@ -449,7 +547,9 @@ def RunTrajectory(WorkDir, Engine, StepsPerSegment: int = 80,
             if Reason:
                 (WorkDir / StopName).write_text(f"segment {Step}, {Reason}\n", encoding="utf-8")
                 return "guard"
-        CallController(WorkDir)
+        Finished = CallController(WorkDir)
+        if CellUpdate is not None and not Finished:
+            UpdateCell(WorkDir, Seg, Step, CellUpdate)
         T2 = time.time()
         Done += 1
         _Log(WorkDir, {"Step": Step, "MDSteps": StepsPerSegment if Ran else 0,

@@ -34,6 +34,10 @@ OSmoothing = 0.001     #Smoothing parameter for O2 count analysis
 # EngineThermostat = nose-hoover
 # EngineThermostatSteps = 40        # time constant of the thermostat in MD steps (not its period)
 # EngineThermostatChain = 3         # 1 = single Nose-Hoover thermostat, as VASP with SMASS >= 0
+# EngineCellUpdate = on             # optional: adjust the cell after each segment, as volsearch_cont does
+# EngineCellPressure = 0.0          #   target pressure in kbar (press of job.in)
+# EngineCellAverage = 3             #   segments the pressure is averaged over (navg of job.in)
+# EngineCellFactor = 3000000        #   kbar, larger is slower (factor of job.in)
 # EngineMaxHours = 3.5              # optional: pause between two segments after this wall time
 # EngineStartStructures = Starts    # optional: folder with <Label>.<extension> per trajectory
 # EngineSeed = 1                    # optional: repeatable start velocities

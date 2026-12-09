@@ -35,6 +35,9 @@ class Segment:
     EPot: Optional[np.ndarray] = None         # eV per frame
     EKin: Optional[np.ndarray] = None         # eV per frame
     Temperature: Optional[np.ndarray] = None  # K per frame
+    Stress: Optional[np.ndarray] = None       # frames x 6, eV per cubic Angstrom, ASE order
+                                              # (xx yy zz yz xz xy), positive = tensile,
+                                              # without the kinetic part. Only when asked for.
 
     FileName = "Segment.npz"
 
@@ -64,6 +67,7 @@ class Segment:
             TargetTemperature=float(self.TargetTemperature),
             FinalVelocities=np.asarray(self.FinalVelocities, float),
             EPot=Column(self.EPot), EKin=Column(self.EKin), Temperature=Column(self.Temperature),
+            **({} if self.Stress is None else {"Stress": np.asarray(self.Stress, float)}),
         )
         Target = Folder / self.FileName
         os.replace(Temporary, Target)
@@ -79,6 +83,7 @@ class Segment:
                 TargetTemperature=float(Data["TargetTemperature"]),
                 FinalVelocities=Data["FinalVelocities"],
                 EPot=Data["EPot"], EKin=Data["EKin"], Temperature=Data["Temperature"],
+                Stress=Data["Stress"] if "Stress" in Data.files else None,
             )
 
 
@@ -129,6 +134,9 @@ class AseEngine:
         VASP with SMASS = 0 sets a period of 40 steps, so the default of 40 here couples
         more loosely than such an AIMD. To repeat an AIMD, set the value so that the
         temperature of the two runs swings alike (see docs/md-engines.md).
+    RecordStress
+        Store the stress of the calculator at every step in the Segment. The driver asks
+        for it when the cell is adjusted between segments (EngineCellUpdate).
     ChainLength
         Number of thermostat variables of the Nose-Hoover chain. 1 is a single Nose-Hoover
         thermostat, which is what VASP uses with SMASS >= 0. 3 is the default of ASE.
@@ -143,12 +151,14 @@ class AseEngine:
 
     def __init__(self, Calculator, TemperatureK: float, TimeStepFs: float = 1.0,
                  Thermostat: str = "nose-hoover", DampingSteps: float = 40.0,
-                 Seed: Optional[int] = None, ChainLength: int = 3):
+                 Seed: Optional[int] = None, ChainLength: int = 3,
+                 RecordStress: bool = False):
         if Thermostat not in ("nose-hoover", "langevin", "none"):
             raise ValueError(f"Unknown thermostat {Thermostat!r}.")
         if int(ChainLength) < 1:
             raise ValueError("ChainLength must be 1 or larger.")
         self.ChainLength = int(ChainLength)
+        self.RecordStress = bool(RecordStress)
         self.Calculator = Calculator
         self.TemperatureK = float(TemperatureK)
         self.TimeStepFs = float(TimeStepFs)
@@ -186,12 +196,15 @@ class AseEngine:
 
         Fractional = np.empty((NSteps, len(Work), 3))
         EPot, EKin, Temperature = np.empty(NSteps), np.empty(NSteps), np.empty(NSteps)
+        Stress = np.empty((NSteps, 6)) if self.RecordStress else None
         for Step in range(NSteps):
             Dynamics.run(1)
             Fractional[Step] = Work.get_scaled_positions(wrap=True)
             EPot[Step] = Work.get_potential_energy()
             EKin[Step] = Work.get_kinetic_energy()
             Temperature[Step] = Work.get_temperature()
+            if Stress is not None:
+                Stress[Step] = Work.get_stress(voigt=True, include_ideal_gas=False)
 
         return Segment(
             Symbols=Work.get_chemical_symbols(),
@@ -200,5 +213,5 @@ class AseEngine:
             TimeStepFs=self.TimeStepFs,
             TargetTemperature=self.TemperatureK,
             FinalVelocities=Work.get_velocities() * units.fs,
-            EPot=EPot, EKin=EKin, Temperature=Temperature,
+            EPot=EPot, EKin=EKin, Temperature=Temperature, Stress=Stress,
         )

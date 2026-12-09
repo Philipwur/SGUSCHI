@@ -36,7 +36,8 @@ def main(Argv=None) -> int:
     GuardOn = str(Params.get("EngineGuard", "on")).strip().lower() not in ("off", "false", "0", "no")
     Reason = Driver.RunTrajectory(WorkDir, Engine, StepsPerSegment=int(Params.get("EngineSteps", 80)),
                                   MaxHours=Driver.MaxHoursOf(Params),
-                                  Guard=Driver.Guard() if GuardOn else None)
+                                  Guard=Driver.Guard() if GuardOn else None,
+                                  CellUpdate=Driver.CellUpdateOf(Params))
     print("Engine loop in {} ended: {}".format(WorkDir, Reason))
     if Reason == "guard":
         print((WorkDir / Driver.StopName).read_text(encoding="utf-8").strip())

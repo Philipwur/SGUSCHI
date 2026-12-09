@@ -103,6 +103,29 @@ a swing, and the spread of the segment means.
 default of 3 is that of ASE. With 1 the thermostat is a single Nosé-Hoover thermostat, the
 kind VASP uses with `SMASS >= 0`.
 
+### Cell update
+
+With `EngineCellUpdate = on` the cell is adjusted after every segment by the rule that
+`volsearch_cont` applies in a VASP run. The stress of the calculator is stored at every
+step. After a segment its mean is taken, the kinetic pressure N k T / V at the thermostat
+temperature is added to the three diagonal terms and the target pressure
+`EngineCellPressure` (kbar, `press` of `job.in`) is subtracted. The mean of that pressure
+over the last `EngineCellAverage` segments (`navg`), divided by `EngineCellFactor`
+(`factor`, in kbar), is the strain: new cell = cell (1 + strain). The atoms keep their
+fractional positions and their velocities. The defaults are those of `example/job.in`:
+target 0, 3 segments, factor 3000000.
+
+`CellPressureHistory.csv` in the trajectory folder gets one row per segment with the cell
+the segment ran in and the six pressure terms (XX YY ZZ XY YZ ZX, kbar, positive when the
+cell pushes outwards). `Segment.npz` then also holds `Stress` (frames x 6, eV per cubic
+Angstrom, ASE order and sign, without the kinetic part).
+
+Two things differ from the VASP path. There is no Pulay term, because a calculator without
+a plane-wave basis has no Pulay stress. And the cell is only as good as the stress of the
+calculator: check it against reference stresses before the update is switched on, in
+particular for a force field that was fitted on energies and forces alone. The calculator
+must offer the stress, otherwise the run stops before it starts.
+
 ### Start velocities
 
 Without `EngineSeed` the velocities differ from call to call. With it, each trajectory gets
