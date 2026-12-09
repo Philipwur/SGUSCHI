@@ -2,3 +2,7 @@ Zr = 1.45
 O = 0.66
 C = 0.76
 N = 0.71
+
+# Optional: a bond length (in Angstrom) for one pair in place of the sum of its two radii.
+# The pair is then bonded when closer than this length times AtomicRadiusTol.
+# C-O = 1.7

@@ -62,10 +62,26 @@ def BuildBondMatrixFromRadii(
     """
     Create a symmetric boolean adjacency by comparing distances
     to (r_i + r_j) * AtomicRadiusTol.
+
+    CovalentRadii may also hold bond lengths for single pairs under keys of the form
+    "C-O" (either order). Such a length takes the place of r_i + r_j for that pair, so
+    the pair is bonded when closer than length * AtomicRadiusTol. Pairs without an entry
+    use the radii.
     """
     #N = Elements.shape[0]
+    Elements = np.asarray(Elements)
     RadiiPerAtom = np.array([CovalentRadii[el] for el in Elements], dtype=float)
-    PairwiseCutoff = (RadiiPerAtom[:, None] + RadiiPerAtom[None, :]) * AtomicRadiusTol
+    PairwiseLength = RadiiPerAtom[:, None] + RadiiPerAtom[None, :]
+    for Key, Length in CovalentRadii.items():
+        if "-" not in str(Key):
+            continue
+        Parts = [Part.strip() for Part in str(Key).split("-")]
+        if len(Parts) != 2 or not all(Parts):
+            raise ValueError(f"Pair entry {Key!r} in CovalentRadii must have the form A-B, for example C-O.")
+        IsA, IsB = Elements == Parts[0], Elements == Parts[1]
+        Mask = (IsA[:, None] & IsB[None, :]) | (IsB[:, None] & IsA[None, :])
+        PairwiseLength[Mask] = float(Length)
+    PairwiseCutoff = PairwiseLength * AtomicRadiusTol
 
     BondMatrix = (CartDistanceMatrix < PairwiseCutoff)
     # Never bond an atom to itself

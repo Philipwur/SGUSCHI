@@ -261,6 +261,20 @@ O = 0.66
 
 `#` and `!` comments are supported.
 
+Two atoms count as bonded when they are closer than the sum of their radii times
+`AtomicRadiusTol`. A bond length for a single pair can be given in place of that sum, with
+the two elements joined by a hyphen in either order:
+
+```text
+C-O = 1.7
+O-O = 1.5
+```
+
+The pair is then bonded when closer than this length times `AtomicRadiusTol`. Pairs without
+an entry use the radii. Every element still needs its own radius. With the lengths O-O 1.5,
+C-O 1.7, C-C 1.7, Zr-O 1.8, Zr-Zr 1.9 and Zr-C 1.9 Å and `AtomicRadiusTol = 1.75` the bond
+cut-offs are those of the driver of October 2025, which had this table built in.
+
 ### INCAR (required settings)
 
 | Tag | Value | Reason |
