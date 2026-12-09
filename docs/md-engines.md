@@ -160,6 +160,11 @@ thermostat setting. The refused segment stays in its step folder, does not reach
 controller or the xyz file, and `RunTrajectory` returns `"guard"` until the file
 `engine_stopped` is removed by hand.
 
+Apart from the `Guard`, a segment is given up at the first MD step whose energy or
+positions are not finite numbers. Nothing of that segment is stored, the reason goes to
+`engine_stopped` and `RunTrajectory` returns `"guard"` in the same way. This also holds
+with `EngineGuard = off`.
+
 ## Tests
 
 `TestEngineAdapter.py` (6 tests) and `TestEngineLoop.py` (13 tests) run with the rest of the

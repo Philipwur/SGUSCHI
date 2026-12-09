@@ -118,6 +118,10 @@ def SegmentFromFrames(Frames: Sequence[Atoms], TimeStepFs: float, TargetTemperat
     )
 
 
+class NotFinite(ArithmeticError):
+    """The MD of a segment gave an energy or a position that is not a finite number."""
+
+
 class AseEngine:
     """MD with ASE and any ASE calculator (a classical potential, a machine-learned
     force field, a toy potential in the tests).
@@ -203,6 +207,8 @@ class AseEngine:
             EPot[Step] = Work.get_potential_energy()
             EKin[Step] = Work.get_kinetic_energy()
             Temperature[Step] = Work.get_temperature()
+            if not (np.isfinite(EPot[Step]) and np.isfinite(EKin[Step]) and np.all(np.isfinite(Fractional[Step]))):
+                raise NotFinite(f"MD step {Step + 1} of {NSteps}")
             if Stress is not None:
                 Stress[Step] = Work.get_stress(voigt=True, include_ideal_gas=False)
 

@@ -49,7 +49,7 @@ from workflow import OxidationStep as Ox
 from workflow import VaspIO as vio
 
 from engines import Adapter
-from engines.Engines import AseEngine, Segment
+from engines.Engines import AseEngine, NotFinite, Segment
 
 # Values of example/OxParams and example/CovalentRadii.
 DefaultOxParams = {"InitO2Count": 10, "GasRatio": 2, "AtomicRadiusTol": 1.50,
@@ -571,7 +571,9 @@ def RunTrajectory(WorkDir, Engine, StepsPerSegment: int = 80,
     "done"      OxidationStep wrote volsearch_is_done (MaxRuntime of OxParams reached)
     "segments"  MaxSegments controller calls were made in this call
     "hours"     MaxHours of wall time have passed (checked between segments)
-    "guard"     the Guard refused a segment. The reason is in the file engine_stopped. The
+    "guard"     the Guard refused a segment, or the MD of a segment gave numbers that are
+                no longer finite (then nothing of that segment is stored, with or without
+                a Guard). The reason is in the file engine_stopped. The
                 segment stays in its step folder and did not reach the controller or the
                 xyz file. The run does not continue until both are dealt with by hand.
 
@@ -599,7 +601,11 @@ def RunTrajectory(WorkDir, Engine, StepsPerSegment: int = 80,
 
         Step = NextStep(WorkDir)
         T0 = time.time()
-        Ran = RunSegment(WorkDir, Engine, StepsPerSegment)
+        try:
+            Ran = RunSegment(WorkDir, Engine, StepsPerSegment)
+        except NotFinite as Error:
+            (WorkDir / StopName).write_text(f"segment {Step}, energies or positions are no longer finite at {Error}\n", encoding="utf-8")
+            return "guard"
         T1 = time.time()
         Seg = Segment.Load(WorkDir / str(Step))
         if Guard is not None:
